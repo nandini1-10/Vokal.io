@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vokal - Natural AI Voice Generation</title>
+    <meta name="description" content="Human-like Bengali & English text-to-speech with ultra-realistic voices. Natural pauses, emotional inflection, and authentic tone.">
+    
+    <!-- Fonts & Icons -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css">
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Supabase JS -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        'inter': ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        primary: {
+                            50: '#f0f9ff',
+                            500: '#0ea5e9',
+                            600: '#0284c7',
+                            700: '#0369a1',
+                        }
+                    }
+                }
+            }
+        }
+
+        // ==================== SUPABASE CONFIGURATION ====================
+        const SUPABASE_URL = 'https://trlfdhwnxqcnzryituau.supabase.co'
+        const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRybGZkaHdueHFjbnpyeWl0dWF1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjEyOTYyNTIsImV4cCI6MjA3Njg3MjI1Mn0._qzcdNP8TiMfRZJPdhqUMnUAXa9U_QqfKH6_w1wd-IA'
+
+        // Initialize Supabase
+        let supabase;
+
+        function initializeSupabase() {
+            try {
+                supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+                console.log('✅ Supabase initialized successfully');
+                return true;
+            } catch (error) {
+                console.error('❌ Supabase initialization failed:', error);
+                return false;
+            }
+        }
+
+        // ==================== SUPABASE FUNCTIONS ====================
+        // User Signup
+        async function signUpWithEmail(email, password, name, plan = 'free') {
+            try {
+                showToast('Creating account...', 'info');
+                
+                if (!supabase) {
+                    const initialized = initializeSupabase();
+                    if (!initialized) {
+                        throw new Error('Supabase not available. Please refresh the page.');
+                    }
+                }
+                
+                const { data, error } = await supabase.auth.signUp({
+                    email: email,
+                    password: password,
+                    options: {
+                        data: {
+                            full_name: name,
+                            signup_date: new Date().toISOString(),
+                            selected_plan: plan
+                        }
+                    }
+                });
+                
+                if (error) throw error;
+                
+                // Create user profile in database
+                if (data.user) {
+                    // Wait a bit for auth to complete
+                    await new Promise(resolve => setTimeout(resolve, 1000));
+                    
+                    const { error: profileError } = await supabase
+                        .from('profiles')
+                        .insert([
+                            { 
+                                id: data.user.id,
+                                email: email,
+                                full_name: name,
+                                plan: plan,
+                                credits: plan === 'free' ? 10000 : 0,
+                                created_at: new Date().toISOString()
+                            }
+                        ]);
+                    
+                    if (profileError) {
+                        console.warn('Profile creation warning:', profileError.message);
+                        // Continue even if profile creation fails
+                    }
+                }
+                
+                showToast('Account created successfully! Please check your email for verification.', 'success');
+                return { success: true, data };
+            } catch (error) {
+                console.error('Signup error:', error);
+                return { success: false, error: error.message };
+            }
+        }
+
+        // User Login
+        async function signInWithEmail(email, password) {
+            try {
+                showToast('Signing in...', 'info');
+                
+                if (!supabase) {
+                    const initialized = initializeSupabase();
+                    if (!initialized) {
+                        throw new Error('Supabase not available. Please refresh the page.');
+                    }
+                }
+                
+                const { data, error } = await supabase.auth.signInWithPassword({
+                    email: email,
+                    password: password
+                });
+                
+                if (error) throw error;
+                
+                showToast('Logged in successfully!', 'success');
+                return { success: true, data };
+            } catch (error) {
+                console.error('Login error:', error);
+                return { success: false, error: error.message };
+            }
+        }
+
+        // Get Current User
+        async function getCurrentUser() {
+            if (!supabase) return null;
+            const { data: { user } } = await supabase.auth.getUser();
+            return user;
+        }
+
+        // Sign Out
+        async function signOut() {
+            if (!supabase) return;
+            const { error } = await supabase.auth.signOut();
+            if (error) {
+                console.error('Sign out error:', error);
+                showToast('Sign out failed', 'error');
+            } else {
+                showToast('Signed out successfully', 'success');
+                updateAuthUI();
+            }
+        }
+
+        // Check Auth State
+        function setupAuthListener() {
+            if (!supabase) return;
+            
+            supabase.auth.onAuthStateChange((event, session) => {
+                console.log('Auth state changed:', event, session?.user?.email);
+                if (event === 'SIGNED_IN') {
+                    updateAuthUI();
+                    showToast('Welcome back!', 'success');
+                } else if (event === 'SIGNED_OUT') {
+                    updateAuthUI();
+                }
+            });
+        }
+
+        // Update UI based on auth state
+        async function updateAuthUI() {
+            const user = await getCurrentUser();
+            const authButtons = document.getElementById('auth-buttons');
+            
+            if (!authButtons) return;
+            
+            if (user) {
+                // User is logged in
+                authButtons.innerHTML = `
+                    <div class="flex items-center space-x-4">
+                        <div class="text-sm text-gray-600">Hello, ${user.email || 'User'}</div>
+                        <button onclick="signOut()" class="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg transition-colors text-sm">
+                            Sign Out
+                        </button>
+                    </div>
+                `;
+            } else {
+                // User is logged out
+                authButtons.innerHTML = `
+                    <button onclick="showAuthModal('login')" class="text-gray-600 hover:text-blue-600 transition-colors">Sign In</button>
+                    <button onclick="showAuthModal('signup')" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors">Start Free</button>
+                `;
+            }
+        }
+    </script>
+    
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        .text-gradient {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+        .hover-scale { transition: transform 0.2s ease-in-out; }
+        .hover-scale:hover { transform: scale(1.02); }
+        .waveform-bar {
+            width: 3px;
+            background: #3b82f6;
+            border-radius: 2px;
+            animation: wave 1.5s ease-in-out infinite;
+        }
+        .waveform-bar:nth-child(2) { animation-delay: 0.1s; }
+        .waveform-bar:nth-child(3) { animation-delay: 0.2s; }
+        .waveform-bar:nth-child(4) { animation-delay: 0.3s; }
+        .waveform-bar:nth-child(5) { animation-delay: 0.4s; }
+        @keyframes wave {
+            0%, 100% { height: 20px; }
+            50% { height: 40px; }
+        }
+        .toast {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 12px 20px;
+            border-radius: 8px;
+            color: white;
+            z-index: 1000;
+            transform: translateX(400px);
+            transition: transform 0.3s ease;
+            max-width: 300px;
+        }
+        .toast.show { transform: translateX(0); }
+        .toast.success { background: #10b981; }
+        .toast.error { background: #ef4444; }
+        .toast.info { background: #3b82f6; }
+        .toast.warning { background: #f59e0b; }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-900">
+    
+    <!-- Navigation -->
+    <nav class="fixed top-0 left-0 right-0 bg-white/90 backdrop-blur-md border-b border-gray-200 z-50">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex justify-between items-center h-16">
+                <div class="flex items-center space-x-2">
+                    <div class="w-8 h-8 bg-gradient-to-br from-blue-500 to-purple-600 rounded-lg flex items-center justify-center">
+                        <i class="fas fa-microphone text-white text-sm"></i>
+                    </div>
+                    <span class="text-xl font-bold text-gradient">Vokal</span>
+                </div>
+                
+                <div class="hidden md:flex items-center space-x-8">
+                    <a href="#features" class="text-gray-600 hover:text-blue-600 transition-colors">Features</a>
+                    <a href="#pricing" class="text-gray-600 hover:text-blue-600 transition-colors">Pricing</a>
+                    <a href="#api" class="text-gray-600 hover:text-blue-600 transition-colors">API</a>
+                </div>
+                
+                <div class="flex items-center space-x-4" id="auth-buttons">
+                    <!-- Auth buttons will be dynamically updated -->
+                    <button onclick="showAuthModal('login')" class="text-gray-600 hover:text-blue-600 transition-colors">Sign In</button>
+                    <button onclick="showAuthModal('signup')" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors">Start Free</button>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="pt-16">
+        <!-- Hero Section -->
+        <section class="pt-20 pb-16 bg-gradient-to-br from-blue-50 via-white to-purple-50">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div class="grid lg:grid-cols-2 gap-12 items-center">
+                    <div class="space-y-8">
+                        <div class="space-y-4">
+                            <h1 class="text-5xl lg:text-6xl font-bold text-gray-900 leading-tight">
+                                Natural AI Voices
+                                <span class="text-gradient block">That Sound Human</span>
+                            </h1>
+                            <p class="text-xl text-gray-600 leading-relaxed">
+                                Human-like speech in English & Bengali with authentic tone, rhythm, and emotional inflection. So realistic you won't tell the difference.
+                            </p>
+                        </div>
+                        
+                        <div class="flex flex-col sm:flex-row gap-4">
+                            <button onclick="showAuthModal('signup')" class="bg-blue-600 hover:bg-blue-700 text-white px-8 py-4 rounded-lg font-semibold text-lg transition-colors hover-scale">
+                                Start Free Trial
+                            </button>
+                            <button onclick="playDemo()" class="border border-gray-300 hover:border-blue-500 text-gray-700 px-8 py-4 rounded-lg font-semibold text-lg transition-colors hover-scale flex items-center justify-center space-x-2">
+                                <i class="fas fa-play text-blue-600"></i>
+                                <span>Try Demo Voice</span>
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <!-- Demo Interface -->
+                    <div class="bg-white rounded-2xl shadow-2xl p-8 space-y-6">
+                        <div class="flex items-center justify-between">
+                            <h3 class="text-lg font-semibold text-gray-900">Try Vokal Now</h3>
+                            <div class="flex items-center space-x-2 text-sm text-gray-500">
+                                <div class="w-2 h-2 bg-green-400 rounded-full"></div>
+                                <span>Live Demo</span>
+                            </div>
+                        </div>
+                        
+                        <div class="space-y-3">
+                            <label class="block text-sm font-medium text-gray-700">Enter Text to Generate</label>
+                            <textarea id="demo-text" class="w-full h-32 p-3 border border-gray-300 rounded-lg resize-none focus:ring-2 focus:ring-blue-500 focus:border-transparent" placeholder="Type your text here in English or Bengali...">Hello! This is a test of Vokal AI voice generation. How natural does this voice sound? You can test different voices and styles for your content creation needs.</textarea>
+                        </div>
+                        
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700 mb-2">Voice</label>
+                                <select id="voice-select" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                                    <option value="Jane">Jane (English, Female)</option>
+                                    <option value="Autumn">Autumn Veil (Warm & Reflective)</option>
+                                    <option value="Mia">Mia (Clear, Smooth, Professional)</option>
+                                    <option value="Julian">Julian (English, Male)</option>
+                                    <option value="Tony">Tony (Middle Aged, Northern English)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700 mb-2">Speed</label>
+                                <input type="range" id="speed-slider" class="w-full accent-blue-600" min="0.5" max="2" step="0.1" value="1">
+                                <div class="text-xs text-gray-500 text-center mt-1" id="speed-value">1.0x</div>
+                            </div>
+                        </div>
+                        
+                        <button onclick="generateVoice()" class="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 px-6 rounded-lg font-semibold transition-colors flex items-center justify-center space-x-2">
+                            <i class="fas fa-magic"></i>
+                            <span id="generate-button-text">Generate Voice</span>
+                        </button>
+                        
+                        <!-- Loading State -->
+                        <div id="loading-state" class="hidden bg-blue-50 p-4 rounded-lg space-y-3">
+                            <div class="flex items-center justify-between">
+                                <span class="text-sm font-medium text-blue-700">Generating Audio...</span>
+                                <div class="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
+                            </div>
+                            <div class="w-full bg-blue-200 rounded-full h-2">
+                                <div class="bg-blue-600 h-2 rounded-full animate-pulse" style="width: 60%"></div>
+                            </div>
+                        </div>
+                        
+                        <!-- Generated Audio Player -->
+                        <div id="audio-player" class="hidden bg-gray-50 p-4 rounded-lg space-y-3">
+                            <div class="flex items-center justify-between">
+                                <span class="text-sm font-medium text-gray-700">Generated Audio</span>
+                                <span class="text-xs text-gray-500" id="audio-duration">0:00</span>
+                            </div>
+                            <div class="flex items-center space-x-4">
+                                <button onclick="playGeneratedAudio()" class="w-8 h-8 bg-blue-600 hover:bg-blue-700 text-white rounded-full flex items-center justify-center">
+                                    <i class="fas fa-play text-xs"></i>
+                                </button>
+                                <audio id="generated-audio" class="hidden"></audio>
+                                <div class="flex-1 flex items-center gap-1">
+                                    <div class="waveform-bar h-5"></div>
+                                    <div class="waveform-bar h-8"></div>
+                                    <div class="waveform-bar h-6"></div>
+                                    <div class="waveform-bar h-10"></div>
+                                    <div class="waveform-bar h-4"></div>
+                                    <div class="waveform-bar h-7"></div>
+                                    <div class="waveform-bar h-9"></div>
+                                    <div class="waveform-bar h-3"></div>
+                                </div>
+                                <button onclick="downloadAudio()" class="text-gray-400 hover:text-blue-600 transition-colors">
+                                    <i class="fas fa-download"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Features Section -->
+        <section id="features" class="py-20 bg-white">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div class="text-center mb-16">
+                    <h2 class="text-4xl font-bold text-gray-900 mb-4">Why Choose Vokal?</h2>
+                    <p class="text-xl text-gray-600 max-w-3xl mx-auto">Everything you need for natural-sounding voice generation</p>
+                </div>
+                
+                <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
+                    <div class="bg-gray-50 rounded-xl p-8 hover-scale">
+                        <div class="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center mb-6">
+                            <i class="fas fa-brain text-blue-600 text-xl"></i>
+                        </div>
+                        <h3 class="text-xl font-semibold text-gray-900 mb-4">Natural AI Voices</h3>
+                        <p class="text-gray-600">Human-like speech in English & Bengali with authentic tone, rhythm, and emotional inflection.</p>
+                    </div>
+                    
+                    <div class="bg-gray-50 rounded-xl p-8 hover-scale">
+                        <div class="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center mb-6">
+                            <i class="fas fa-user text-green-600 text-xl"></i>
+                        </div>
+                        <h3 class="text-xl font-semibold text-gray-900 mb-4">True Human Quality</h3>
+                        <p class="text-gray-600">Natural pauses, gestures, speaking gaps, and tune—so realistic you won't tell the difference.</p>
+                    </div>
+                    
+                    <div class="bg-gray-50 rounded-xl p-8 hover-scale">
+                        <div class="w-12 h-12 bg-purple-100 rounded-lg flex items-center justify-center mb-6">
+                            <i class="fas fa-sliders-h text-purple-600 text-xl"></i>
+                        </div>
+                        <h3 class="text-xl font-semibold text-gray-900 mb-4">Simple Studio</h3>
+                        <p class="text-gray-600">Clean text editor with instant voice preview and easy customization options.</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Pricing Section -->
+        <section id="pricing" class="py-20 bg-gray-50">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div class="text-center mb-16">
+                    <h2 class="text-4xl font-bold text-gray-900 mb-4">Simple, Transparent Pricing</h2>
+                    <p class="text-xl text-gray-600 max-w-3xl mx-auto">Choose the perfect plan for your needs. Upgrade or downgrade anytime.</p>
+                </div>
+                
+                <div class="grid lg:grid-cols-4 gap-8">
+                    <!-- Free Plan -->
+                    <div class="bg-white rounded-2xl p-8 border-2 border-gray-200 hover:border-blue-500 transition-colors hover-scale">
+                        <div class="text-center mb-8">
+                            <h3 class="text-2xl font-bold text-gray-900 mb-2">Free</h3>
+                            <div class="text-4xl font-bold text-gray-900 mb-2">$0</div>
+                            <p class="text-gray-600">/ forever</p>
+                        </div>
+                        <ul class="space-y-4 mb-8">
+                            <li class="flex items-start space-x-3">
+                                <i class="fas fa-check text-green-500 mt-1"></i>
+                                <span class="text-gray-700">10k credits/month</span>
+                            </li>
+                            <li class="flex items-start space-x-3">
+                                <i class="fas fa-check text-green-500 mt-1"></i>
+                                <span class="text-gray-700">Basic voices</span>
+                            </li>
+                        </ul>
+                        <button onclick="selectPlan('free')" class="w-full bg-gray-100 hover:bg-gray-200 text-gray-900 py-3 px-6 rounded-lg font-semibold transition-colors">
+                            Get Started
+                        </button>
+                    </div>
+                    
+                    <!-- Starter Plan -->
+                    <div class="bg-white rounded-2xl p-8 border-2 border-gray-200 hover:border-blue-500 transition-colors hover-scale">
+                        <div class="text-center mb-8">
+                            <h3 class="text-2xl font-bold text-gray-900 mb-2">Starter</h3>
+                            <div class="text-4xl font-bold text-gray-900 mb-2">$5</div>
+                            <p class="text-gray-600">/ per month</p>
+                        </div>
+                        <ul class="space-y-4 mb-8">
+                            <li class="flex items-start space-x-3">
+                                <i class="fas fa-check text-green-500 mt-1"></i>
+                                <span class="text-gray-700">30k credits/month</span>
+                            </li>
+                            <li class="flex items-start space-x-3">
+                                <i class="fas fa-check text-green-500 mt-1"></i>
+                                <span class="text-gray-700">Premium voices</span>
+                            </li>
+                        </ul>
+                        <button onclick="selectPlan('starter')" class="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 px-6 rounded-lg font-semibold transition-colors">
+                            Choose Starter
+                        </button>
+                    </div>
+                    
+                    <!-- Creator Plan -->
+                    <div class="bg-white rounded-2xl p-8 border-2 border-blue-500 hover:border-blue-600 transition-colors hover-scale relative">
+                        <div class="absolute -top-3 left-1/2 transform -translate-x-1/2">
+                            <span class="bg-blue-600 text-white px-4 py-1 rounded-full text-sm font-semibold">Popular</span>
+                        </div>
+                        <div class="text-center mb-8">
+                            <h3 class="text-2xl font-bold text-gray-900 mb-2">Creator</h3>
+                            <div class="text-4xl font-bold text-gray-900 mb-2">$11</div>
+                            <p class="text-gray-600">/ per month</p>
+                        </div>
+                        <ul class="space-y-4 mb-8">
+                            <li class="flex items-start space-x-3">
+                                <i class="fas fa-check text-green-500 mt-1"></i>
+                                <span class="text-gray-700">100k credits/month</span>
+                            </li>
+                            <li class="flex items-start space-x-3">
+                                <i class="fas fa-check text-green-500 mt-1"></i>
+                                <span class="text-gray-700">All premium voices</span>
+                            </li>
+                        </ul>
+                        <button onclick="selectPlan('creator')" class="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 px-6 rounded-lg font-semibold transition-colors">
+                            Choose Creator
+                        </button>
+                    </div>
+                    
+                    <!-- Pro Plan -->
+                    <div class="bg-white rounded-2xl p-8 border-2 border-gray-200 hover:border-blue-500 transition-colors hover-scale">
+                        <div class="text-center mb-8">
+                            <h3 class="text-2xl font-bold text-gray-900 mb-2">Pro</h3>
+                            <div class="text-4xl font-bold text-gray-900 mb-2">$99</div>
+                            <p class="text-gray-600">/ per month</p>
+                        </div>
+                        <ul class="space-y-4 mb-8">
+                            <li class="flex items-start space-x-3">
+                                <i class="fas fa-check text-green-500 mt-1"></i>
+                                <span class="text-gray-700">500k credits/month</span>
+                            </li>
+                            <li class="flex items-start space-x-3">
+                                <i class="fas fa-check text-green-500 mt-1"></i>
+                                <span class="text-gray-700">Voice cloning</span>
+                            </li>
+                        </ul>
+                        <button onclick="selectPlan('pro')" class="w-full bg-gray-900 hover:bg-gray-800 text-white py-3 px-6 rounded-lg font-semibold transition-colors">
+                            Choose Pro
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="bg-gray-900 text-white py-12">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex flex-col md:flex-row justify-between items-center">
+                <div class="flex items-center space-x-2 mb-4 md:mb-0">
+                    <div class="w-8 h-8 bg-gradient-to-br from-blue-500 to-purple-600 rounded-lg flex items-center justify-center">
+                        <i class="fas fa-microphone text-white text-sm"></i>
+                    </div>
+                    <span class="text-xl font-bold">Vokal</span>
+                </div>
+                <div class="flex space-x-6 text-sm text-gray-400">
+                    <a href="#" onclick="showTermsModal()" class="hover:text-white transition-colors">Terms</a>
+                    <a href="#" onclick="showPrivacyModal()" class="hover:text-white transition-colors">Privacy</a>
+                </div>
+            </div>
+        </div>
+    </footer>
+
+    <!-- Auth Modal -->
+    <div id="auth-modal" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 hidden">
+        <div class="bg-white rounded-2xl p-8 max-w-md w-full mx-4">
+            <div class="flex justify-between items-center mb-6">
+                <h3 id="auth-title" class="text-2xl font-bold text-gray-900">Sign Up</h3>
+                <button onclick="closeAuthModal()" class="text-gray-400 hover:text-gray-600">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            
+            <form id="auth-form" class="space-y-4">
+                <div id="name-field">
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Full Name</label>
+                    <input type="text" id="auth-name" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500" placeholder="Enter your name" required>
+                </div>
+                
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Email</label>
+                    <input type="email" id="auth-email" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500" placeholder="Enter your email" required>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Password</label>
+                    <input type="password" id="auth-password" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500" placeholder="Create a password" required>
+                </div>
+                
+                <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 px-6 rounded-lg font-semibold transition-colors">
+                    Create Account
+                </button>
+                
+                <p class="text-center text-sm text-gray-600">
+                    Already have an account? 
+                    <button type="button" onclick="toggleAuthMode()" class="text-blue-600 hover:underline font-semibold">Sign In</button>
+                </p>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        // ElevenLabs API Configuration
+        const ELEVENLABS_API_KEY = '4568015949685a45fed6a079c85e6e635daf26e8d5921dd8baaaa7a6e5985a9f';
+        const ELEVENLABS_BASE_URL = 'https://api.elevenlabs.io/v1';
+        
+        // Voice mappings
+        const VOICE_MAPPINGS = {
+            'Jane': 'RILOU7YmBhvwJGDGjNmP',
+            'Autumn': 'KoVIHoyLDrQyd4pGalbs',
+            'Mia': 'rCuVrCHOUMY3OwyJBJym',
+            'Julian': '7p1Ofvcwsv7UBPoFNcpI',
+            'Tony': 'v9I7auPeR1xGKYRPwQGG'
+        };
+
+        // Initialize when page loads
+        document.addEventListener('DOMContentLoaded', function() {
+            initializeSupabase();
+            setupAuthListener();
+            updateAuthUI();
+        });
+
+        // Auth Modal Functions
+        let authMode = 'signup';
+
+        function showAuthModal(mode = 'signup') {
+            authMode = mode;
+            const modal = document.getElementById('auth-modal');
+            const title = document.getElementById('auth-title');
+            const submitBtn = document.querySelector('#auth-form button[type="submit"]');
+            
+            title.textContent = mode === 'signup' ? 'Sign Up' : 'Sign In';
+            submitBtn.textContent = mode === 'signup' ? 'Create Account' : 'Sign In';
+            
+            modal.classList.remove('hidden');
+        }
+
+        function closeAuthModal() {
+            document.getElementById('auth-modal').classList.add('hidden');
+            // Reset form
+            document.getElementById('auth-form').reset();
+        }
+
+        function toggleAuthMode() {
+            authMode = authMode === 'signup' ? 'login' : 'signup';
+            showAuthModal(authMode);
+        }
+
+        // Auth form submission
+        document.getElementById('auth-form').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            
+            const email = document.getElementById('auth-email').value;
+            const password = document.getElementById('auth-password').value;
+            
+            if (authMode === 'signup') {
+                const name = document.getElementById('auth-name').value;
+                const result = await signUpWithEmail(email, password, name);
+                if (result.success) {
+                    closeAuthModal();
+                    // Don't show toast here - it's already shown in the function
+                } else {
+                    showToast('Signup failed: ' + result.error, 'error');
+                }
+            } else {
+                const result = await signInWithEmail(email, password);
+                if (result.success) {
+                    closeAuthModal();
+                    // Don't show toast here - it's already shown in the function
+                } else {
+                    showToast('Login failed: ' + result.error, 'error');
+                }
+            }
+        });
+
+        // Plan Selection
+        function selectPlan(plan) {
+            showAuthModal('signup');
+            showToast(`Selected ${plan} plan - complete signup to continue`, 'info');
+        }
+
+        // Voice Generation Functions
+        document.getElementById('speed-slider').addEventListener('input', function(e) {
+            document.getElementById('speed-value').textContent = e.target.value + 'x';
+        });
+
+        async function generateVoice() {
+            const text = document.getElementById('demo-text').value.trim();
+            const voiceName = document.getElementById('voice-select').value;
+            const speed = parseFloat(document.getElementById('speed-slider').value);
+            
+            if (text === '') {
+                showToast('Please enter some text to generate voice', 'warning');
+                return;
+            }
+            
+            // Show loading state
+            const loadingState = document.getElementById('loading-state');
+            const audioPlayer = document.getElementById('audio-player');
+            const generateButton = document.getElementById('generate-button-text');
+            
+            generateButton.textContent = 'Generating...';
+            loadingState.classList.remove('hidden');
+            audioPlayer.classList.add('hidden');
+            
+            try {
+                const voiceId = VOICE_MAPPINGS[voiceName];
+                if (!voiceId) {
+                    throw new Error('Selected voice not found');
+                }
+                
+                const response = await fetch(`${ELEVENLABS_BASE_URL}/text-to-speech/${voiceId}`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'xi-api-key': ELEVENLABS_API_KEY
+                    },
+                    body: JSON.stringify({
+                        text: text,
+                        model_id: 'eleven_monolingual_v1',
+                        voice_settings: {
+                            stability: 0.5,
+                            similarity_boost: 0.8,
+                            speed: speed
+                        }
+                    })
+                });
+                
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    throw new Error(errorData.detail?.message || 'Failed to generate voice');
+                }
+                
+                const audioBlob = await response.blob();
+                const audioUrl = URL.createObjectURL(audioBlob);
+                const audioElement = document.getElementById('generated-audio');
+                
+                audioElement.src = audioUrl;
+                audioElement.onloadedmetadata = function() {
+                    const duration = Math.floor(audioElement.duration);
+                    document.getElementById('audio-duration').textContent = 
+                        `${Math.floor(duration / 60)}:${(duration % 60).toString().padStart(2, '0')}`;
+                };
+                
+                loadingState.classList.add('hidden');
+                audioPlayer.classList.remove('hidden');
+                generateButton.textContent = 'Generate Voice';
+                
+                window.currentAudioBlob = audioBlob;
+                showToast('Voice generated successfully!', 'success');
+                
+            } catch (error) {
+                console.error('Error generating voice:', error);
+                loadingState.classList.add('hidden');
+                generateButton.textContent = 'Generate Voice';
+                showToast('Error generating voice: ' + error.message, 'error');
+            }
+        }
+
+        function playGeneratedAudio() {
+            const audioElement = document.getElementById('generated-audio');
+            if (audioElement.src) {
+                audioElement.play();
+            } else {
+                showToast('No audio generated yet', 'warning');
+            }
+        }
+
+        function downloadAudio() {
+            if (window.currentAudioBlob) {
+                const url = URL.createObjectURL(window.currentAudioBlob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'vokal-generated-voice.mp3';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                showToast('Audio downloaded!', 'success');
+            } else {
+                showToast('No audio available to download', 'warning');
+            }
+        }
+
+        function playDemo() {
+            showToast('Playing demo voice...', 'info');
+        }
+
+        // Toast function
+        function showToast(message, type = 'info') {
+            // Remove existing toasts
+            const existingToasts = document.querySelectorAll('.toast');
+            existingToasts.forEach(toast => toast.remove());
+            
+            const toast = document.createElement('div');
+            toast.className = `toast ${type}`;
+            toast.textContent = message;
+            
+            document.body.appendChild(toast);
+            
+            // Show toast
+            setTimeout(() => {
+                toast.classList.add('show');
+            }, 100);
+            
+            // Hide toast after 4 seconds
+            setTimeout(() => {
+                toast.classList.remove('show');
+                setTimeout(() => {
+                    if (toast.parentNode) {
+                        toast.parentNode.removeChild(toast);
+                    }
+                }, 300);
+            }, 4000);
+        }
+
+        // Modal close handlers
+        document.getElementById('auth-modal').addEventListener('click', function(e) {
+            if (e.target.id === 'auth-modal') closeAuthModal();
+        });
+
+        window.currentAudioBlob = null;
+
+        // Temporary modal functions (for footer links)
+        function showTermsModal() {
+            showToast('Terms of Service - Coming soon', 'info');
+        }
+
+        function showPrivacyModal() {
+            showToast('Privacy Policy - Coming soon', 'info');
+        }
+    </script>
+</body>
+</html>
